@@ -22,7 +22,7 @@ export async function ensureDaemonRunning(): Promise<void> {
   })
   daemonProcess.unref()
 
-  // Wait for the spawned daemon to be fully ready: it must write daemon.state.json,
+  // Wait for the spawned daemon to be fully ready: it must write daemon.control.json,
   // bind its HTTP port, and respond to a health ping. Without this, early callers
   // (e.g. notifyDaemonSessionStarted) race the daemon startup and the webhook is
   // silently lost — which later breaks resume-happy-session.

@@ -162,7 +162,7 @@ if (files[HOST_PLATFORM]) {
     // ~/.happy: it once swapped this machine's daemon for one running from
     // this temporary prefix.
     const smokeEnv = { ...process.env, HAPPY_HOME_DIR: join(work, 'happy-home') };
-    mkdirSync(smokeEnv.HAPPY_HOME_DIR, { recursive: true });
+    mkdirSync(smokeEnv.HAPPY_HOME_DIR, { recursive: true, mode: 0o700 });
     // As install.sh does: no npm scripts, then happy's postinstall by hand.
     run('npm', ['install', '-g', '--prefix', prefix, '--no-audit', '--no-fund', '--ignore-scripts',
         join(outDir, files[HOST_PLATFORM].file), agentTgz, fleetTgz]);

@@ -21,6 +21,7 @@ type EnvironmentConfig = {
 
 type DaemonState = {
     httpPort?: number;
+    controlToken?: string;
     pid?: number;
 };
 
@@ -83,8 +84,9 @@ function readSeededCliCredentials(envDir: string): { token: string; secret: Uint
 }
 
 function readDaemonState(envDir: string): DaemonState | null {
-    const daemonStatePath = join(envDir, 'cli', 'home', 'daemon.state.json');
-    if (!existsSync(daemonStatePath)) {
+    // happy 1.2.7+: daemon.control.json, with the token its control server wants.
+    const daemonStatePath = [join(envDir, 'cli', 'home', 'daemon.control.json'), join(envDir, 'cli', 'home', 'daemon.state.json')].find(existsSync);
+    if (!daemonStatePath) {
         return null;
     }
     return JSON.parse(readFileSync(daemonStatePath, 'utf-8')) as DaemonState;
@@ -309,12 +311,14 @@ async function runAgentAuthLogin(env: NodeJS.ProcessEnv, approval: { serverUrl: 
     });
 }
 
-async function listDaemonSessions(httpPort: number): Promise<Array<{ happySessionId: string; pid: number; startedBy: string }>> {
+function controlHeaders(controlToken?: string): Record<string, string> {
+    return { 'Content-Type': 'application/json', ...(controlToken ? { Authorization: `Bearer ${controlToken}` } : {}) };
+}
+
+async function listDaemonSessions(httpPort: number, controlToken?: string): Promise<Array<{ happySessionId: string; pid: number; startedBy: string }>> {
     const response = await fetch(`http://127.0.0.1:${httpPort}/list`, {
         method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-        },
+        headers: controlHeaders(controlToken),
         body: '{}',
     });
     if (!response.ok) {
@@ -324,12 +328,10 @@ async function listDaemonSessions(httpPort: number): Promise<Array<{ happySessio
     return parsed.children;
 }
 
-async function stopDaemonSession(httpPort: number, sessionId: string): Promise<boolean> {
+async function stopDaemonSession(httpPort: number, sessionId: string, controlToken?: string): Promise<boolean> {
     const response = await fetch(`http://127.0.0.1:${httpPort}/stop-session`, {
         method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-        },
+        headers: controlHeaders(controlToken),
         body: JSON.stringify({ sessionId }),
     });
     if (!response.ok) {
@@ -374,7 +376,7 @@ describe('happy-agent integration', { timeout: 180_000 }, () => {
                 const daemonState = readDaemonState(integrationEnvDir);
                 if (daemonState?.httpPort) {
                     for (const sessionId of spawnedSessionIds) {
-                        await stopDaemonSession(daemonState.httpPort, sessionId).catch(() => false);
+                        await stopDaemonSession(daemonState.httpPort, sessionId, daemonState.controlToken).catch(() => false);
                     }
                 }
             }
@@ -501,7 +503,7 @@ describe('happy-agent integration', { timeout: 180_000 }, () => {
         expect(daemonState?.httpPort).toBeTruthy();
 
         await waitFor(async () => {
-            const sessions = await listDaemonSessions(daemonState!.httpPort!);
+            const sessions = await listDaemonSessions(daemonState!.httpPort!, daemonState!.controlToken);
             return sessions.some(session => session.happySessionId === sessionId);
         }, 20_000, 'spawned session to be tracked by daemon');
     });

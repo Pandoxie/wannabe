@@ -59,15 +59,20 @@ async function managedPids(): Promise<{ pids: Set<number>; daemons: number }> {
     const pids = new Set<number>()
     let daemons = 0
     for (const home of candidateHomes()) {
-        const stateFile = join(home, 'daemon.state.json')
-        if (!existsSync(stateFile)) continue
+        // daemon.control.json (1.2.7+: the control token) or a daemon of an
+        // older version (daemon.state.json, no auth).
+        const stateFile = [join(home, 'daemon.control.json'), join(home, 'daemon.state.json')].find((f) => existsSync(f))
+        if (!stateFile) continue
         try {
             const state = JSON.parse(readFileSync(stateFile, 'utf8'))
             if (!state?.httpPort) continue
             process.kill(state.pid, 0)
             const res = await fetch(`http://127.0.0.1:${state.httpPort}/list`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(typeof state.controlToken === 'string' ? { Authorization: `Bearer ${state.controlToken}` } : {}),
+                },
                 body: '{}',
                 signal: AbortSignal.timeout(3_000),
             })

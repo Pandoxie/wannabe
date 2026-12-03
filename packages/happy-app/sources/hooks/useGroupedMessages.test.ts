@@ -353,4 +353,50 @@ describe('useGroupedMessages', () => {
         expect(items.map((item) => item.id)).toEqual(['user', 'tool', 'agent-final']);
         expect(items.every((item) => item.type === 'message')).toBe(true);
     });
+
+    describe('the answer around notify_owner', () => {
+        const text = (id: string, createdAt: number, body = id): Message => ({ kind: 'agent-text', id, localId: null, createdAt, text: body });
+        const call = (id: string, createdAt: number, name: string, input: unknown = {}): Message => {
+            const msg = toolMessage(id, createdAt);
+            return { ...msg, tool: { ...msg.tool, name, input } } as Message;
+        };
+        const user: Message = { kind: 'user-text', id: 'user', localId: null, createdAt: 1, text: 'go' };
+
+        it('keeps the answer written before notify_owner next to the line after it (Claude)', () => {
+            const items = groupMessagesForDisplay([
+                text('after', 7, "I've notified you."),
+                call('notify', 6, 'mcp__happy__notify_owner', { text: 'done' }),
+                text('answer', 5, 'the long answer'),
+                toolMessage('work', 3),
+                text('progress', 2),
+                user,
+            ], true);
+            expect(items.map((item) => item.id)).toEqual(['user', 'work-after', 'answer', 'notify', 'after']);
+            const group = items[1];
+            if (group.type !== 'agent-work-group') throw new Error('Expected an agent work group');
+            expect(group.messages.map((m) => m.id)).toEqual(['progress', 'work']);
+        });
+
+        it('does the same for Codex and change_title', () => {
+            const items = groupMessagesForDisplay([
+                text('after', 8),
+                call('title', 7, 'McpTool', { server: 'happy', tool: 'change_title', arguments: '{"title":"x"}' }),
+                call('notify', 6, 'McpTool', { server: 'happy', tool: 'notify_owner', arguments: '{"text":"done"}' }),
+                text('answer', 5),
+                toolMessage('work', 3),
+                user,
+            ], true);
+            expect(items.map((item) => item.id)).toEqual(['user', 'work-after', 'answer', 'notify', 'title', 'after']);
+        });
+
+        it('still folds text separated by real work', () => {
+            const items = groupMessagesForDisplay([
+                text('after', 7),
+                call('send', 6, 'mcp__happy__send_to_agent', { to: 'x', text: 'y' }),
+                text('answer', 5),
+                user,
+            ], true);
+            expect(items.map((item) => item.id)).toEqual(['user', 'work-after', 'after']);
+        });
+    });
 });

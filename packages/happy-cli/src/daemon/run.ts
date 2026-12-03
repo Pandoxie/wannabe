@@ -14,7 +14,7 @@ import { startCaffeinate, stopCaffeinate } from '@/utils/caffeinate';
 import packageJson from '../../package.json';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
-import { writeDaemonState, DaemonLocallyPersistedState, readDaemonState, acquireDaemonLock, releaseDaemonLock, readPersistedSessions, persistSession, markSessionStopped } from '@/persistence';
+import { writeDaemonState, readDaemonState, acquireDaemonLock, releaseDaemonLock, readPersistedSessions, persistSession, markSessionStopped } from '@/persistence';
 import type { PersistedSession } from '@/persistence';
 
 import { cleanupDaemonState, isDaemonRunningCurrentlyInstalledHappyVersion, stopDaemon } from './controlClient';
@@ -1120,7 +1120,7 @@ export async function startDaemon(): Promise<void> {
     });
     egress.start();
     // Start control server
-    const { port: controlPort, stop: stopControlServer } = await startDaemonControlServer({
+    const { port: controlPort, controlToken, stop: stopControlServer } = await startDaemonControlServer({
       syncFleet: () => fleet.sync(),
       egressCheck: async (body) => {
         if (typeof body.sessionId === 'string') lastEgressSession = body.sessionId;
@@ -1149,7 +1149,8 @@ export async function startDaemon(): Promise<void> {
     });
 
     // Write initial daemon state (no lock needed for state file)
-    const fileState: DaemonLocallyPersistedState = {
+    const fileState = {
+      controlToken,
       pid: process.pid,
       httpPort: controlPort,
       startTime: new Date().toLocaleString(),
@@ -1267,7 +1268,7 @@ export async function startDaemon(): Promise<void> {
         egress.stop();
 
         // Release ownership BEFORE spawning the new daemon. Otherwise the spawned
-        // `happy daemon start` reads our still-present daemon.state.json, sees
+        // `happy daemon start` reads our still-present daemon state file, sees
         // isDaemonRunningCurrentlyInstalledHappyVersion() === true, and exits —
         // leaving nothing running once we also exit.
         apiMachine.shutdown();
@@ -1300,13 +1301,9 @@ export async function startDaemon(): Promise<void> {
       // Heartbeat
       fleet.sync();
       try {
-        const updatedState: DaemonLocallyPersistedState = {
-          pid: process.pid,
-          httpPort: controlPort,
-          startTime: fileState.startTime,
-          startedWithCliVersion: packageJson.version,
+        const updatedState = {
+          ...fileState,
           lastHeartbeat: new Date().toLocaleString(),
-          daemonLogPath: fileState.daemonLogPath
         };
         writeDaemonState(updatedState);
         if (process.env.DEBUG) {

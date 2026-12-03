@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { Message } from '@/sync/typesMessage';
+import { Message, ToolCallMessage } from '@/sync/typesMessage';
 import { knownTools } from '@/components/tools/knownTools';
 import { isInteractiveQuestionToolName } from '@/utils/toolDisplay';
 import { assignTurns } from '@/utils/agentTurns';
+import { parseHappyMcpCall } from '@/utils/happyMcpTools';
 
 // Display item types for the grouped message list
 export type TextItem = {
@@ -133,8 +134,9 @@ function collectAgentWorkGroups(messages: Message[], turnOf: number[], collapseC
 
         const finalTextIndex = visibleAgentIndexes.find((index) => messages[index].kind === 'agent-text');
         if (finalTextIndex === undefined) continue;
+        const answerStart = answerStartIndex(messages, visibleAgentIndexes, finalTextIndex);
 
-        const hiddenIndexes = visibleAgentIndexes.filter((index) => index > finalTextIndex);
+        const hiddenIndexes = visibleAgentIndexes.filter((index) => index > answerStart);
         if (hiddenIndexes.length === 0) continue;
 
         const oldestIdx = Math.max(...hiddenIndexes);
@@ -143,7 +145,7 @@ function collectAgentWorkGroups(messages: Message[], turnOf: number[], collapseC
             .map((index) => messages[index])
             .find((message) => message.kind === 'user-text' && !message.pending && message.sendError === undefined)?.id ?? null;
         const startedAt = Math.min(...hiddenMessages.map((msg) => msg.createdAt));
-        const completedAt = messages[finalTextIndex].createdAt;
+        const completedAt = messages[answerStart].createdAt;
         // Members render flat when the group expands, so they are stored in
         // the order they will be drawn.
         hiddenMessages.reverse();
@@ -168,6 +170,37 @@ function collectAgentWorkGroups(messages: Message[], turnOf: number[], collapseC
     }
 
     return groups;
+}
+
+/**
+ * Original Happy: where a turn's answer starts (an index into the newest-first
+ * messages). The answer is the last text, plus the texts before it when only
+ * bookkeeping calls (notify_owner, change_title) stand between them: agents
+ * write the answer, notify, then add "I've notified you"; folding at the last
+ * text alone would hide the answer and leave that line.
+ */
+function answerStartIndex(messages: Message[], visibleAgentIndexes: number[], finalTextIndex: number): number {
+    let start = finalTextIndex;
+    let crossedCall = false;
+    for (const index of visibleAgentIndexes) {
+        if (index <= finalTextIndex) continue;
+        const msg = messages[index];
+        if (msg.kind === 'tool-call' && isBookkeepingCall(msg)) {
+            crossedCall = true;
+            continue;
+        }
+        // Back-to-back texts keep folding as before; only a text right
+        // before a bookkeeping call joins the answer.
+        if (msg.kind !== 'agent-text' || !crossedCall) break;
+        start = index;
+        crossedCall = false;
+    }
+    return start;
+}
+
+function isBookkeepingCall(msg: ToolCallMessage): boolean {
+    const call = parseHappyMcpCall(msg.tool);
+    return call?.tool === 'notify_owner' || call?.tool === 'change_title';
 }
 
 /** Returns true for messages that render as null and should be excluded entirely */

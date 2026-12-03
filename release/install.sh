@@ -140,10 +140,31 @@ package_version() {
         "$(npm root -g 2>/dev/null)" "$1"
 }
 
+# JavaScript for the snippets below: a home's daemon state and its control
+# request. happy 1.2.7+ writes daemon.control.json with a control token (sent
+# as Bearer); older daemons write daemon.state.json and take no token.
+DAEMON_JS='
+const fs = require("fs"), path = require("path");
+function daemonState(home) {
+    for (const f of ["daemon.control.json", "daemon.state.json"]) {
+        try { return JSON.parse(fs.readFileSync(path.join(home, f), "utf8")); } catch {}
+    }
+    return null;
+}
+async function daemonPost(home, route, body) {
+    const s = daemonState(home);
+    if (!s) throw new Error("no daemon");
+    const headers = { "Content-Type": "application/json" };
+    if (typeof s.controlToken === "string") headers.Authorization = "Bearer " + s.controlToken;
+    const r = await fetch(`http://127.0.0.1:${s.httpPort}${route}`, { method: "POST", headers, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(2000) });
+    return r.json();
+}
+'
+
 # HAPPY_HOME_DIRs of this user with a running daemon, one per line.
 daemon_homes() {
-    node -e '
-        const fs = require("fs"), path = require("path"), os = require("os");
+    node -e "$DAEMON_JS"'
+        const os = require("os");
         const home = os.homedir();
         const expand = (d) => path.resolve(d.replace(/^~(?=$|\/)/, home));
         let names = [];
@@ -158,7 +179,7 @@ daemon_homes() {
             if (seen.has(dir)) continue;
             seen.add(dir);
             try {
-                const state = JSON.parse(fs.readFileSync(path.join(dir, "daemon.state.json"), "utf8"));
+                const state = daemonState(dir);
                 process.kill(state.pid, 0);
                 console.log(dir);
             } catch {}
@@ -169,12 +190,10 @@ OUR_RELAY="https://api.cluster-fluster.com"
 
 # The relay a home's running daemon is connected to (its local /status), or nothing.
 relay_of() {
-    node -e '
+    node -e "$DAEMON_JS"'
         (async () => {
             try {
-                const s = JSON.parse(require("fs").readFileSync(require("path").join(process.argv[1], "daemon.state.json"), "utf8"));
-                const r = await fetch(`http://127.0.0.1:${s.httpPort}/status`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal: AbortSignal.timeout(2000) });
-                const j = await r.json();
+                const j = await daemonPost(process.argv[1], "/status");
                 if (j.serverUrl) console.log(j.serverUrl);
             } catch {}
         })()' "$1"
@@ -183,18 +202,16 @@ relay_of() {
 # The egress lock of a home and its daemon's verdict, one line, or nothing
 # when there is no lock (`happy egress lock`; the daemon's /egress).
 egress_of() {
-    node -e '
+    node -e "$DAEMON_JS"'
         (async () => {
-            const fs = require("fs"), path = require("path"), home = process.argv[1];
+            const home = process.argv[1];
             let lock;
             try { lock = JSON.parse(fs.readFileSync(path.join(home, "egress.json"), "utf8")); } catch { return; }
             const want = [...(lock.ips || []), ...(lock.countries || [])].join(" / ");
             if (!want) return;
             let st = null;
             try {
-                const s = JSON.parse(fs.readFileSync(path.join(home, "daemon.state.json"), "utf8"));
-                const r = await fetch(`http://127.0.0.1:${s.httpPort}/egress`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passive: true }), signal: AbortSignal.timeout(2000) });
-                st = await r.json();
+                st = await daemonPost(home, "/egress", { passive: true });
             } catch {}
             if (!st || !st.state || st.state === "off") { console.log(`locked to ${want} (daemon does not check it: update or start it)`); return; }
             const at = st.checkedAt ? new Date(st.checkedAt).toTimeString().slice(0, 8) : "not yet";
@@ -206,9 +223,9 @@ egress_of() {
 
 # "<pid> <version>" of a home's running daemon, or nothing.
 daemon_of() {
-    node -e '
+    node -e "$DAEMON_JS"'
         try {
-            const s = JSON.parse(require("fs").readFileSync(require("path").join(process.argv[1], "daemon.state.json"), "utf8"));
+            const s = daemonState(process.argv[1]);
             process.kill(s.pid, 0);
             console.log(s.pid + " " + s.startedWithCliVersion);
         } catch {}' "$1"
